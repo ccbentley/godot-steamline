@@ -91,7 +91,13 @@ def die(msg: str, code: int = 1) -> "None":
 
 
 def cmd_str(args: list[str]) -> str:
-    return " ".join(shlex.quote(str(a)) for a in args)
+    """Shell-quoted command for display. The password after steamcmd's +login is masked."""
+    parts = [str(a) for a in args]
+    if "+login" in parts:
+        i = parts.index("+login")
+        if i + 2 < len(parts):
+            parts[i + 2] = "********"
+    return " ".join(shlex.quote(p) for p in parts)
 
 
 class Step:
@@ -251,7 +257,7 @@ class Steam:
     user: str = ""
     steamcmd: str = "steamcmd"
     password_env: str = "STEAM_PASSWORD"
-    set_live: str = ""   # empty = do not change the live branch
+    set_live: str = ""   # beta branch name; empty = do not change any branch ("default" is not allowed by Steam)
     build_desc: str = "Build {version}"
     scripts_dir: str = "steam/scripts"
     exclude: list[str] = field(default_factory=list)
@@ -485,6 +491,27 @@ def write_vdf_quote(value: str) -> str:
     return f'"{vdf_escape(value)}"'
 
 
+def extract_zip_preserving_modes(zip_path: Path, dest: Path) -> None:
+    """Unzip while restoring Unix permissions (zipfile.extractall drops them, which would
+    leave the .app's executable without its +x bit). Symlink entries are recreated as symlinks."""
+    with zipfile.ZipFile(zip_path) as zf:
+        for zi in zf.infolist():
+            mode = zi.external_attr >> 16
+            is_symlink = (mode & 0o170000) == 0o120000
+            if is_symlink and os.name != "nt":
+                target_path = dest / zi.filename
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                if target_path.is_symlink() or target_path.exists():
+                    target_path.unlink()
+                os.symlink(zf.read(zi).decode("utf-8"), target_path)
+                continue
+            extracted = Path(zf.extract(zi, dest))
+            if mode and not zi.is_dir() and os.name != "nt":
+                os.chmod(extracted, mode & 0o7777)
+            elif mode and zi.is_dir() and os.name != "nt":
+                os.chmod(extracted, (mode & 0o7777) | 0o700)
+
+
 def generate_steam_scripts(cfg: Config, platforms: list[str], step: Step) -> Path:
     steam = cfg.steam
     scripts_dir = (cfg.path.parent / steam.scripts_dir).resolve()
@@ -523,8 +550,7 @@ def generate_steam_scripts(cfg: Config, platforms: list[str], step: Step) -> Pat
             elif not out_path.is_file():
                 die(f"macOS zip not found: {out_path} - run `build` first")
             elif not (out_dir / (out_path.stem + ".app")).exists():
-                with zipfile.ZipFile(out_path) as zf:
-                    zf.extractall(out_dir)
+                extract_zip_preserving_modes(out_path, out_dir)
                 info(f"unpacked {out_path.name} for the macOS depot")
         content_root = out_dir
         lines += [
@@ -532,8 +558,8 @@ def generate_steam_scripts(cfg: Config, platforms: list[str], step: Step) -> Pat
             "    {",
             '      "FileMapping"',
             "      {",
-            f'        "Local Path" {write_vdf_quote(str(content_root / "*"))}',
-            '        "Depot Path" "."',
+            f'        "LocalPath" {write_vdf_quote(str(content_root / "*"))}',
+            '        "DepotPath" "."',
             '        "recursive"  "1"',
             "      }",
         ]
@@ -565,6 +591,10 @@ def do_steam(cfg: Config, platforms: list[str], runner: Step, step: Step) -> Non
         die("[steam] app_id is missing")
     if not steam.user:
         die("[steam] user is missing")
+    if steam.set_live.strip().lower() == "default":
+        die("[steam] set_live = \"default\" is not allowed: Steam can't set the default branch live from a build\n"
+            "script. Use a beta branch name (created in Steamworks), or leave set_live empty and promote the\n"
+            "build to default manually in SteamPipe > Builds.")
 
     shipping = [p for p in platforms if want_steam(cfg, p)]
     if not shipping:
@@ -593,9 +623,9 @@ def do_steam(cfg: Config, platforms: list[str], runner: Step, step: Step) -> Non
     info(f"uploading to Steam (app {steam.app_id}; depots for: {', '.join(shipping)})")
     step.run(args, stream=True)  # stream: steamcmd may prompt for Steam Guard codes
     if steam.set_live:
-        info(green(f"Steam upload finished - '{steam.set_live}' was set live if steamcmd reported success."))
+        info(green(f"Steam upload finished - beta branch '{steam.set_live}' was set live if steamcmd reported success."))
     else:
-        info(green("Steam upload finished - set_live is empty, so no branch was changed."))
+        info(green("Steam upload finished - no branch was changed. Set the build live in Steamworks (SteamPipe > Builds)."))
 
 
 # --------------------------------------------------------------------------- #
@@ -758,8 +788,10 @@ steam = false              # web builds don't ship to Steam depots
 app_id = 480               # your Steam App ID
 user = "yoursteamlogin"
 password_env = "STEAM_PASSWORD"   # steamcmd password is read from this env var (or prompted)
-# set_live = "Public"       # branch to set live after upload (e.g. "Public" or a beta name);
-#                           # leave unset or empty to not change the live branch
+# set_live = "beta"         # BETA branch to set live after upload (create it in Steamworks first).
+#                           # Steam does NOT allow setting the "default" branch from a script:
+#                           # promote a build to default by hand in SteamPipe > Builds.
+#                           # Leave unset or empty to not change any branch.
 build_desc = "Build {version}"
 scripts_dir = "steam/scripts"     # generated app_build VDF lives here
 exclude = ["*.pdb"]               # global file exclusions for every depot
