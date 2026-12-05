@@ -519,12 +519,14 @@ def generate_steam_scripts(cfg: Config, platforms: list[str], step: Step) -> Pat
     vdf_path = scripts_dir / f"app_build_{steam.app_id}.vdf"
 
     desc = substitute(steam.build_desc, cfg)
+    content_root = (cfg.path.parent / cfg.build.output).resolve()
 
     lines = [
         '"appbuild"',
         "{",
         f'  "appid"   {write_vdf_quote(str(steam.app_id))}',
         f'  "desc"    {write_vdf_quote(desc)}',
+        f'  "contentroot" {write_vdf_quote(str(content_root))}',
         f'  "buildoutput" {write_vdf_quote(str(scripts_dir / "output"))}',
     ]
     if steam.set_live:
@@ -552,13 +554,13 @@ def generate_steam_scripts(cfg: Config, platforms: list[str], step: Step) -> Pat
             elif not (out_dir / (out_path.stem + ".app")).exists():
                 extract_zip_preserving_modes(out_path, out_dir)
                 info(f"unpacked {out_path.name} for the macOS depot")
-        content_root = out_dir
+        local_path = os.path.relpath(out_dir, content_root) + os.sep + "*"
         lines += [
             f'    "{depot.depot_id}"',
             "    {",
             '      "FileMapping"',
             "      {",
-            f'        "LocalPath" {write_vdf_quote(str(content_root / "*"))}',
+            f'        "LocalPath" {write_vdf_quote(local_path)}',
             '        "DepotPath" "."',
             '        "recursive"  "1"',
             "      }",
